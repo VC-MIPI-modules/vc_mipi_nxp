@@ -12,14 +12,13 @@ usage() {
     echo " init                     Creates new ISP tuning files and restarts     "
     echo " isi                      Restarts target to activate ISI pipeline      "
     echo " isp                      Restarts target to activate ISP pipeline      "
-    echo " jpg <w> <h> <r> <n>      Saves a jpg image                             "
+    echo " jpg <w> <h> <f> [file]   Saves a jpg image                             "
     echo " media                    Creates svg files from media0 and media1      "
     echo " raw <w> <h> <f>          Saves a raw image                             "
     echo " restart                  Restarts imx8-isp service                     "
-    echo " rtp <w> <h> <r> <n>      Starts an image stream via RTP                "
+    echo " rtp <iw> <ih> [<cl> <ct> <cw> <ch> [<ow> <oh>]]                        "
+    echo "                          Starts an image stream via RTP                "
     echo " run <w> <h> <f> <n>      Starts an image stream                        "
-    echo "                          When <w> or <h> is set to x, the maximum      "
-    echo "                          width or height from the camera is used       "
     echo " setup <w> <h>            Creates new ISP tuning files and restarts     "
     echo "                                                                        "
     echo " test-hmax <min> <max> <w> <h> <n>                                      "
@@ -43,6 +42,13 @@ usage() {
     echo "                                                                        "
     echo "Supported action parameters:                                            "
     echo "  <w> <h>                 Image width and height                        "
+    echo "                          When <w> or <h> is set to x, the maximum      "
+    echo "                          width or height from the camera is used       "
+    echo "  <iw> <ih>               Input image width and height                  "
+    echo "  <cl> <ct> <cw> <ch>     Crop left, top, width and height             "
+    echo "  <ow> <oh>               Output width and height (optional)            "
+    echo "                          For rtp: auto-limited to max 1920x1088 while  "
+    echo "                          preserving input aspect ratio                 "
     echo "  <f>                     Pixelformat [GREY, Y10, Y12, Y14,             "
     echo "                          RGGB, RG10, RG12, GBRG, GB10, GB12]           "
     echo "  <r>                     Rotation: 0:0°, 1:90°, 2:180°, 3:270°         "
@@ -109,8 +115,14 @@ height=
 #------------------------------------------------------------------------------
 # Helper functions
 
-v4l2_test() {
-    if [[ -n ${host} ]]; then
+acquireImage() {
+    if command -v camflow >/dev/null 2>&1; then
+        if [[ -n ${host} ]]; then
+            camflow "v4l2src(device=${device},subdevice=${camdev},bitShift=${bitshift}) -CAM${camera}> tcpsink(ip=${host},port=${port})" -n ${1}
+        else
+            camflow "v4l2src(device=${device},subdevice=${camdev},bitShift=${bitshift}) -CAM${camera}>" -n ${1}
+        fi
+    elif [[ -n ${host} ]]; then
         v4l2-test -d ${device} -sd ${camdev} client -p 1 --ip ${host} --port ${port} --shift ${bitshift} -n ${1}
     else
         v4l2-test -d ${device} -sd ${camdev} stream -p 1 --shift ${bitshift} -n ${1}
@@ -185,6 +197,19 @@ setup_width_and_height() {
     if [[ ${2} != "x" ]]; then
         height=${2}
     fi
+}
+
+setup_bitshift() {
+    case ${1} in
+    'GREY'|'RGGB'|'GBRG') set_bitshift 0 ;;
+    'Y10 '|'RG10'|'GB10') set_bitshift 6 ;;
+    'Y12 '|'RG12'|'GB12') set_bitshift 4 ;;
+    'Y14 '|'RG14'|'GB14') set_bitshift 2 ;;
+    esac
+}
+
+setup_pipeline() {
+    v4l2-ctl -d ${device} --set-fmt-video width=${1},height=${2},pixelformat="${3}"
 }
 
 #------------------------------------------------------------------------------
@@ -573,62 +598,54 @@ run() {
     check_arguments_count "<w> <h> <f> <n>"
     check_devices
     setup_width_and_height ${1} ${2}
-
-    case ${3} in
-    'GREY'|'RGGB'|'GBRG') set_bitshift 0 ;;
-    'Y10 '|'RG10'|'GB10') set_bitshift 6 ;;
-    'Y12 '|'RG12'|'GB12') set_bitshift 4 ;;
-    esac
-
-    v4l2-ctl -d ${device} --set-fmt-video width=${width},height=${height},pixelformat="${3}"
-    v4l2_test ${4}
+    setup_bitshift "${3}"
+    setup_pipeline ${width} ${height} "${3}"
+    acquireImage ${4}
 }
 
 run_rtp()
 {
-    check_arguments_count $# 8 "<iw> <ih> <cl> <ct> <cw> <ch> <ow> <oh>"
+    check_arguments_count "<iw> <ih> [<cl> <ct> <cw> <ch> <ow> <oh>]"
+    check_devices
+    setup_width_and_height ${1} ${2}
+    setup_pipeline ${width} ${height} "YUYV"
 
-    local in_width=${1}
-    local in_height=${2}
-    local crop_left=${3}
-    local crop_top=${4}
-    local crop_width=${5}
-    local crop_height=${6}
-    local out_width=${7}
-    local out_height=${8}
+    local in_width=${width}
+    local in_height=${height}
+    local crop_left=${3:-0}
+    local crop_top=${4:-0}
+    local crop_width=${5:-${width}}
+    local crop_height=${6:-${height}}
+    local out_width=${7:-${width}}
+    local out_height=${8:-${height}}
+    local requested_out_width=${7:-}
+    local requested_out_height=${8:-}
 
-    (( crop_right = in_width - crop_left - crop_width ))
-    (( crop_bottom = in_height - crop_top - crop_height ))
-    local rotation=0
+    # vpuenc_h264 supports a maximum output size of 1920x1088.
+    # If output size is missing or too large, scale proportionally and preserve
+    # the input aspect ratio.
+    local max_out_width=1920
+    local max_out_height=1088
+    if [[ -z ${requested_out_width} || -z ${requested_out_height} || \
+          ${out_width} -gt ${max_out_width} || ${out_height} -gt ${max_out_height} ]]; then
 
-    echo "in   width:${in_width}, height:${in_height}"
-    echo "crop left:${crop_left}, top:${crop_top}, width:${crop_width}, height:${crop_height}"
-    echo "     right:${crop_right}   , bottom:${crop_bottom}"
-    echo "out  width:${out_width}, height:${out_height}"
+        if (( max_out_width * in_height <= max_out_height * in_width )); then
+            out_width=${max_out_width}
+            out_height=$(( in_height * max_out_width / in_width ))
+        else
+            out_height=${max_out_height}
+            out_width=$(( in_width * max_out_height / in_height ))
+        fi
 
-    # export GST_DEBUG=videobox:5,imxvideoconvert_g2d:5
-    gst-launch-1.0 v4l2src device=${device} ! \
-        video/x-raw,width=${in_width},height=${in_height},format=YUY2 ! \
-        videobox name=vb top=${crop_top} bottom=${crop_bottom} left=${crop_left} right=${crop_right} ! \
-        imxvideoconvert_g2d ! \
-        video/x-raw,width=${out_width},height=${out_height} ! \
-        vpuenc_h264 ! \
-        rtph264pay pt=96 ! \
-        udpsink host=${host} port=${port}
-}
+        if (( out_width < 1 )); then out_width=1; fi
+        if (( out_height < 1 )); then out_height=1; fi
 
-run_gst()
-{
-    check_arguments_count $# 8 "<iw> <ih> <cl> <ct> <cw> <ch> <ow> <oh>"
-
-    local in_width=${1}
-    local in_height=${2}
-    local crop_left=${3}
-    local crop_top=${4}
-    local crop_width=${5}
-    local crop_height=${6}
-    local out_width=${7}
-    local out_height=${8}
+        if [[ -z ${requested_out_width} || -z ${requested_out_height} ]]; then
+            echo "RTP output size not fully specified; auto-set to ${out_width}x${out_height} (input aspect ratio, max ${max_out_width}x${max_out_height})."
+        else
+            echo "RTP output size ${requested_out_width}x${requested_out_height} exceeds encoder limit; auto-set to ${out_width}x${out_height} (input aspect ratio, max ${max_out_width}x${max_out_height})."
+        fi
+    fi
 
     (( crop_right = in_width - crop_left - crop_width ))
     (( crop_bottom = in_height - crop_top - crop_height ))
@@ -640,14 +657,26 @@ run_gst()
     echo "out  width:${out_width}, height:${out_height}"
 
     # export GST_DEBUG=videobox:5,imxvideoconvert_g2d:5
-    gst-launch-1.0 v4l2src device=${device} ! \
-        video/x-raw,width=${in_width},height=${in_height},format=YUY2 ! \
-        queue name=bf_vb_c${camera} ! \
-        videobox name=vb top=${crop_top} bottom=${crop_bottom} left=${crop_left} right=${crop_right} ! \
-        queue name=af_vb_c${camera} ! \
-        imxvideoconvert_g2d ! \
-        video/x-raw,width=${out_width},height=${out_height} ! \
-        fpsdisplaysink video-sink=fakesink text-overlay=false -v 2>&1 
+    if [[ ${use_isp} == true ]]; then
+        gst-launch-1.0 v4l2src device=${device} ! \
+            video/x-raw,width=${in_width},height=${in_height},format=YUY2 ! \
+            videobox name=vb top=${crop_top} bottom=${crop_bottom} left=${crop_left} right=${crop_right} ! \
+            imxvideoconvert_g2d ! \
+            video/x-raw,width=${out_width},height=${out_height} ! \
+            vpuenc_h264 ! \
+            rtph264pay pt=96 ! \
+            udpsink host=${host} port=${port}
+    else
+        gst-launch-1.0 v4l2src device=${device} ! \
+            video/x-raw,width=${in_width},height=${in_height},format=GRAY8 ! \
+            videoconvert ! \
+            videobox name=vb top=${crop_top} bottom=${crop_bottom} left=${crop_left} right=${crop_right} ! \
+            imxvideoconvert_g2d ! \
+            video/x-raw,width=${out_width},height=${out_height} ! \
+            vpuenc_h264 ! \
+            rtph264pay pt=96 ! \
+            udpsink host=${host} port=${port}
+    fi
 }
 
 test_fps() {
@@ -665,7 +694,7 @@ test_hs_settle() {
         echo 
         echo "--- TEST csis-hs-settle ${hs_settle} ------------------------"
         v4l2-ctl -d ${csidev} -c csi_hs_settle=${hs_settle}
-        v4l2_test ${5}
+        acquireImage ${5}
         echo "----------------------------------------------------------"
     done
 }
@@ -679,7 +708,7 @@ test_hmax() {
         echo 
         echo "--- TEST hmax ${hmax} --------------------------------------"
         v4l2-ctl -d ${camdev} -c hmax_overwrite=${hmax}
-        v4l2_test ${5}
+        acquireImage ${5}
         echo "----------------------------------------------------------"
     done
 }
@@ -692,7 +721,7 @@ test_cam_width() {
         echo 
         echo "--- TEST cam width ${width} -----------------------------------"
         set_cam_size ${width} ${4}
-        v4l2_test ${5}
+        acquireImage ${5}
         echo "----------------------------------------------------------"
     done
 }
@@ -705,7 +734,7 @@ test_isi_width() {
         echo "--- TEST cam width ${width} -----------------------------------"
         v4l2-ctl -d ${device} --set-fmt-video width=${width},height=${4}
         set_cam_size ${width} ${4}
-        v4l2_test ${5}
+        acquireImage ${5}
         echo "----------------------------------------------------------"
     done
 }
@@ -719,7 +748,7 @@ test_isp_width() {
         setup_isp ${width} ${4}
         v4l2-ctl -d ${device} --set-fmt-video width=${width},height=${4}
         set_cam_size ${width} ${4}
-        v4l2_test ${5}
+        acquireImage ${5}
         echo "----------------------------------------------------------"
     done
 }
@@ -728,22 +757,31 @@ save_raw() {
     check_arguments_count "<w> <h> <f>"
     check_devices
     setup_width_and_height ${1} ${2}
+    setup_pipeline ${width} ${height} "${3}"
     filename=VC_$(date '+%Y%m%d_%H%M%S')_${width}x${height}.raw
-    v4l2-ctl -d ${device} --set-fmt-video width=${width},height=${height},pixelformat="${3}"
     v4l2-ctl -d ${device} --stream-mmap --stream-count=1 --stream-to=${filename}
 }
 
 save_jpg() {
     check_arguments_count "<w> <h> <f> [file]"
     check_devices
-    filename=VC_$(date '+%Y%m%d_%H%M%S')_${1}x${2}.jpg
-    v4l2-ctl -d ${device} --set-fmt-video width=${1},height=${2},pixelformat=YUYV
-    gst-launch-1.0 \
-        v4l2src device=${device} num-buffers=${4} ! \
-        "video/x-raw,width=${1},height=${2},format=YUY2" ! \
-        imxvideoconvert_g2d rotation=${3} ! \
-        jpegenc quality=100 ! \
-        multifilesink max-files=1 location=${filename}
+    setup_width_and_height ${1} ${2}
+    setup_bitshift "${3}"
+    setup_pipeline ${width} ${height} "${3}"
+    filename="${4}"
+
+    if [[ -z ${filename} || ${filename} == "x" ]]; then
+        filename="VC_$(date '+%Y%m%d_%H%M%S')_${width}x${height}.jpg"
+    fi
+    if command -v camflow >/dev/null 2>&1; then
+        camflow "v4l2src(device=${device},subdevice=${camdev},bitShift=${bitshift}) -> filesink(file=${filename})" -n 1
+    else
+        gst-launch-1.0 \
+                v4l2src device=${device} num-buffers=1 ! \
+                "video/x-raw,width=${width},height=${height},format=YUY2" ! \
+                jpegenc quality=100 ! \
+                multifilesink max-files=1 location=${filename}
+    fi
 }
 
 save_media() {
@@ -833,10 +871,6 @@ while [ $# != 0 ] ; do
         set_cam_gain ${1}
         shift
         ;;
-    gst)
-        run_gst ${1} ${2} ${3} ${4} ${5} ${6} ${7} ${8};
-        shift; shift; shift; shift; shift; shift; shift; shift
-        ;;
     -h|--host)
         set_host ${1}
         shift
@@ -873,8 +907,13 @@ while [ $# != 0 ] ; do
         use_isp=true
         ;;
     jpg)
-        save_jpg ${1} ${2} ${3} ${4}
-        shift; shift; shift; shift
+        if [[ $# -ge 4 ]]; then
+            save_jpg ${1} ${2} ${3} ${4}
+            shift; shift; shift; shift;
+        else
+            save_jpg ${1} ${2} ${3}
+            shift; shift; shift;
+        fi
         ;;
     -l|--lanes)
         set_lanes ${1}
@@ -911,7 +950,7 @@ while [ $# != 0 ] ; do
         shift; shift; shift; shift
         ;;
     rtp)
-        run_rtp ${1} ${2} ${3} ${4} ${5} ${6} ${7} ${8};
+        run_rtp ${1} ${2} ${3} ${4} ${5} ${6} ${7} ${8}
         shift; shift; shift; shift; shift; shift; shift; shift
         ;;
     -s|--size)
