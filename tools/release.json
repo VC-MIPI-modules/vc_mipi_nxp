@@ -22,36 +22,42 @@
   "branches": [
     {
       "name": "adlink-scarthgap",
+      "documentation": "doc/adlink_yocto_project.md",
       "recipe": "recipes-kernel/kernel-modules/kernel-module-isp-vvcam_4.2.2.24.2.bbappend",
       "manifest": "adlink-lec-imx8mX-yocto-scarthgap_1v0.xml",
       "project_path": "sources/meta-vc-mipi"
     },
     {
       "name": "toradex-kirkstone",
+      "documentation": "doc/toradex_yocto_project.md",
       "recipe": "recipes-kernel/kernel-modules/kernel-module-isp-vvcam_4.2.2.19.0.bbappend",
       "manifest": "tdxref/default.xml",
       "project_path": "layers/meta-vc-mipi"
     },
     {
       "name": "toradex-scarthgap",
+      "documentation": "doc/toradex_yocto_project.md",
       "recipe": "recipes-kernel/kernel-modules/kernel-module-isp-vvcam_4.2.2.24.2.bbappend",
       "manifest": "tdxref/default.xml",
       "project_path": "layers/meta-vc-mipi"
     },
     {
       "name": "variscite-kirkstone",
+      "documentation": "doc/variscite_yocto_project.md",
       "recipe": "recipes-kernel/kernel-modules/kernel-module-isp-vvcam_4.2.2.19.0.bbappend",
       "manifest": "kirkstone-5.15.71-2.2.0.xml",
       "project_path": "sources/meta-vc-mipi"
     },
     {
       "name": "variscite-scarthgap",
+      "documentation": "doc/variscite_yocto_project.md",
       "recipe": "recipes-kernel/kernel-modules/kernel-module-isp-vvcam_4.2.2.24.4.bbappend",
       "manifest": "imx-6.6.52-2.2.0.xml",
       "project_path": "sources/meta-vc-mipi"
     },
     {
       "name": "variscite-walnascar",
+      "documentation": "doc/variscite_yocto_project.md",
       "recipe": "recipes-kernel/linux/linux-variscite_6.12.bbappend",
       "manifest": "imx-6.12.49-2.2.0.xml",
       "project_path": "sources/meta-vc-mipi"

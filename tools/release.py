@@ -6,6 +6,7 @@ import json
 import os
 from pathlib import Path
 import re
+import shlex
 import subprocess
 import sys
 import tempfile
@@ -101,6 +102,40 @@ def read_file(repo, revision, path):
     if not path or path.startswith("/") or ".." in Path(path).parts:
         raise ReleaseError(f"Invalid repository file path: {path}")
     return git(repo, "show", f"{revision}:{path}", raw=True)
+
+
+def release_tag(branch, version):
+    return f"{branch}-{version[1:]}"
+
+
+def check_documentation(repo, revision, entry, version):
+    path = entry["documentation"]
+    content = read_file(repo, revision, path)
+    expected = f"refs/tags/{release_tag(entry['name'], version)}"
+    matches = []
+    for line in content.splitlines():
+        if "repo init" not in line or "manifest-vc-bsp" not in line:
+            continue
+        try:
+            words = shlex.split(line)
+        except ValueError as exc:
+            raise ReleaseError(f"{path}: invalid shell syntax: {exc}") from exc
+        if words and words[0] == "$":
+            words = words[1:]
+        if words[:2] != ["repo", "init"] or "manifest-vc-bsp" not in line:
+            continue
+        if "-b" in words and words.index("-b") + 1 < len(words):
+            tag = words[words.index("-b") + 1]
+            if tag.startswith(f"refs/tags/{entry['name']}-"):
+                matches.append((tag, words))
+    if len(matches) != 1 or matches[0][0] != expected:
+        raise ReleaseError(
+            f"{path} at {revision} must contain exactly one repo init for {expected}; "
+            "update, commit and publish the documentation before selecting this commit"
+        )
+    words = matches[0][1]
+    if "-m" not in words or words.index("-m") + 1 >= len(words) or words[words.index("-m") + 1] != entry["manifest"]:
+        raise ReleaseError(f"{path} at {revision}: repo init must select manifest {entry['manifest']}")
 
 
 def recipe_assignment(content, variable):
@@ -452,6 +487,77 @@ def fetch_remote(repo, remote):
         "--", remote, f"+refs/heads/*:refs/remotes/{remote}/*")
 
 
+def check_create_remotes(repositories, branches):
+    for repo, remote in repositories:
+        print(f"Checking {repo.name} branches against {remote}...", flush=True)
+        refspecs = [f"+refs/heads/{branch}:refs/remotes/{remote}/{branch}" for branch in branches]
+        git(repo, "fetch", "--no-tags", "--no-write-fetch-head", "--refmap=",
+            "--", remote, *refspecs)
+        for branch in branches:
+            local = branch_head(repo, branch)
+            upstream = git(repo, "rev-parse", "--verify",
+                           f"refs/remotes/{remote}/{branch}^{{commit}}")
+            ahead, behind = git(repo, "rev-list", "--left-right", "--count",
+                                f"{local}...{upstream}").split()
+            if behind != "0":
+                status = "diverged" if ahead != "0" else "behind"
+                raise ReleaseError(
+                    f"{repo} [{branch}] is {status} relative to {remote} "
+                    f"(+{ahead}/-{behind}); synchronize it before creating a release"
+                )
+
+
+def check_publish_state(repositories, manifest, branches, version, action, plans=None):
+    check_create_remotes(repositories, branches)
+    state = {}
+    for repo, remote in repositories:
+        refs = [f"refs/heads/{branch}" for branch in branches]
+        if repo == manifest:
+            refs += [f"refs/tags/{release_tag(branch, version)}" for branch in branches]
+        lines = git(repo, "ls-remote", "--refs", remote, *refs).splitlines()
+        remote_refs = dict(line.split()[::-1] for line in lines)
+        for branch in branches:
+            ref = f"refs/heads/{branch}"
+            upstream = ref_tip(repo, f"refs/remotes/{remote}/{branch}")
+            if remote_refs.get(ref) != upstream:
+                raise ReleaseError(f"{repo} [{branch}]: remote changed during preflight; retry")
+            state[(repo, ref)] = upstream
+            if action != "create" and plans:
+                old = next(p[1] if repo != manifest else p[3] for p in plans if p[0]["name"] == branch)
+                if (release_commit(repo, upstream, version) is not None or
+                        git(repo, "rev-list", "--count", old, f"^{upstream}") == "0"):
+                    raise ReleaseError(
+                        f"{repo} [{branch}]: release commit is already published; "
+                        f"{action} stopped without changes"
+                    )
+        if repo == manifest:
+            for branch in branches:
+                ref = f"refs/tags/{release_tag(branch, version)}"
+                if ref in remote_refs:
+                    raise ReleaseError(f"{repo}: remote tag {ref} already exists; {action} stopped")
+                state[(repo, ref)] = None
+    return state
+
+
+def push_release(repo, remote, manifest, updates, version, action, remote_state, dry_run=False):
+    refspecs = []
+    leases = []
+    for branch, _, new_layer, _, new_manifest in updates:
+        ref = f"refs/heads/{branch}"
+        target = new_manifest if repo == manifest else new_layer
+        upstream = remote_state[(repo, ref)]
+        if git(repo, "rev-list", "--count", upstream, f"^{target}") != "0":
+            raise ReleaseError(f"{repo} [{branch}]: refusing to rewrite a remote branch")
+        leases.append(f"--force-with-lease={ref}:{upstream}")
+        refspecs.append(f"{target}:{ref}")
+        if repo == manifest and action != "delete":
+            tag_ref = f"refs/tags/{release_tag(branch, version)}"
+            leases.append(f"--force-with-lease={tag_ref}:")
+            refspecs.append(f"{new_manifest}:{tag_ref}")
+    git(repo, "push", "--atomic", "--porcelain", *(["--dry-run"] if dry_run else []),
+        *leases, "--", remote, *refspecs)
+
+
 def plan_sync(repo, remote, branches):
     plans = []
     for branch in branches:
@@ -654,8 +760,15 @@ def run():
         sync_repositories(layer, manifest, branches, config)
         return
 
-    print(f"Preflighting {action} {version}; no remote changes will be made.")
+    print(f"Preflighting {action} {version}; branches and tags will be published after confirmation.")
     current = {repo: check_target(repo, names) for repo in (layer, manifest)}
+    target_remotes = ((layer, config.get("layer_remote", "origin")),
+                      (manifest, config.get("manifest_remote", "origin")))
+    if action != "delete":
+        for name, (repo, branch, remote) in sources.items():
+            print(f"Fetching {name} [{branch}] from {remote}...", flush=True)
+            git(repo, "fetch", "--no-tags", "--no-write-fetch-head", "--refmap=",
+                "--", remote, f"+refs/heads/{branch}:refs/remotes/{remote}/{branch}")
     plans = []
     for entry in branches:
         branch = entry["name"]
@@ -679,33 +792,73 @@ def run():
         previous = manifest_content(manifest_text, entry["project_path"])
         if action != "create" and previous != old_layer:
             raise ReleaseError(f"{manifest} [{branch}]: manifest points to {previous}, not layer release {old_layer}")
+        tag_ref = f"refs/tags/{release_tag(branch, version)}"
+        tag = ref_tip(manifest, tag_ref)
+        if action == "create" and tag is not None:
+            raise ReleaseError(f"{manifest}: local tag {tag_ref} already exists")
+        if action != "create" and tag != old_manifest:
+            raise ReleaseError(f"{manifest}: local tag {tag_ref} must point to release commit {old_manifest}")
         plans.append((entry, old_layer, layer_parent, old_manifest, manifest_parent, recipe, manifest_text))
 
+    remote_state = check_publish_state(target_remotes, manifest, names, version, action, plans)
     updates = []
+    chosen_sources = []
     for entry, old_layer, layer_parent, old_manifest, manifest_parent, recipe, manifest_text in plans:
         branch = entry["name"]
         if action == "delete":
             new_layer, new_manifest = layer_parent, manifest_parent
         else:
             selections = {name: select_revision(name, source, branch) for name, source in sources.items()}
+            check_documentation(sources["vc_mipi_nxp"][0], selections["vc_mipi_nxp"], entry, version)
+            chosen_sources.append((branch, selections))
             new_layer = make_commit(layer, old_layer, layer_parent, entry["recipe"], recipe_content(recipe, selections), message)
             new_manifest = make_commit(manifest, old_manifest, manifest_parent, entry["manifest"], manifest_content(manifest_text, entry["project_path"], new_layer), message)
         updates.append((branch, old_layer, new_layer, old_manifest, new_manifest))
 
-    print("\nProposed local branch changes:")
+    print("\nProposed local and remote branch and tag changes:")
     for branch, old_layer, new_layer, old_manifest, new_manifest in updates:
         print(f"  {branch}: layer {old_layer} -> {new_layer}")
         print(f"  {branch}: manifest {old_manifest} -> {new_manifest}")
-    if input("\nApply these changes? Type yes to confirm: ").strip() != "yes":
+        for repo, _ in target_remotes:
+            print(f"    {repo.name} remote: {remote_state[(repo, f'refs/heads/{branch}')]}")
+        print(f"  tag {release_tag(branch, version)}: " +
+              ("delete locally" if action == "delete" else f"-> {new_manifest}"))
+    print("Layer branches will be pushed first, followed by manifest branches and tags.")
+    if input("\nApply and publish these changes? Type yes to confirm: ").strip() != "yes":
         raise ReleaseError("Cancelled; no branches were changed")
 
     # Check every ref and worktree again before applying any changes.
     for repo in (layer, manifest):
         if check_target(repo, names) != current[repo]:
             raise ReleaseError(f"Current branch changed during preparation: {repo}")
+    if check_publish_state(target_remotes, manifest, names, version, action, plans) != remote_state:
+        raise ReleaseError("Remote refs changed during preparation; no branches were changed")
     for branch, old_layer, _, old_manifest, _ in updates:
         if branch_head(layer, branch) != old_layer or branch_head(manifest, branch) != old_manifest:
             raise ReleaseError(f"Branch {branch} changed during preparation; no branches were changed")
+        tag_ref = f"refs/tags/{release_tag(branch, version)}"
+        if ref_tip(manifest, tag_ref) != (None if action == "create" else old_manifest):
+            raise ReleaseError(f"Tag {tag_ref} changed during preparation; no branches were changed")
+
+    for name, (repo, branch, remote) in sources.items():
+        git(repo, "fetch", "--no-tags", "--no-write-fetch-head", "--refmap=",
+            "--", remote, f"+refs/heads/{branch}:refs/remotes/{remote}/{branch}")
+        for release_branch, selections in chosen_sources:
+            if git(repo, "rev-list", "--count", selections[name], f"^refs/remotes/{remote}/{branch}") != "0":
+                raise ReleaseError(f"{name} selected for {release_branch} is no longer on {remote}/{branch}")
+    for repo, remote in target_remotes:
+        print(f"Checking push permissions and ref updates for {repo.name}...", flush=True)
+        push_release(repo, remote, manifest, updates, version, action, remote_state, dry_run=True)
+
+    for repo in (layer, manifest):
+        if check_target(repo, names) != current[repo]:
+            raise ReleaseError(f"Current branch changed during push preflight: {repo}")
+    for branch, old_layer, _, old_manifest, _ in updates:
+        if branch_head(layer, branch) != old_layer or branch_head(manifest, branch) != old_manifest:
+            raise ReleaseError(f"Branch {branch} changed during push preflight; no branches were changed")
+        tag_ref = f"refs/tags/{release_tag(branch, version)}"
+        if ref_tip(manifest, tag_ref) != (None if action == "create" else old_manifest):
+            raise ReleaseError(f"Tag {tag_ref} changed during push preflight; no branches were changed")
 
     applied = []
     try:
@@ -718,14 +871,45 @@ def run():
                 else:
                     git(repo, "update-ref", f"refs/heads/{branch}", new, old)
                 applied.append((repo, branch, old, new))
+        for branch, _, _, old_manifest, new_manifest in updates:
+            tag_ref = f"refs/tags/{release_tag(branch, version)}"
+            print(f"{'Deleting' if action == 'delete' else 'Updating'} {manifest} [{tag_ref}]", flush=True)
+            if action == "delete":
+                git(manifest, "update-ref", "-d", tag_ref, old_manifest)
+            elif action == "create":
+                git(manifest, "update-ref", tag_ref, new_manifest, "")
+            else:
+                git(manifest, "update-ref", tag_ref, new_manifest, old_manifest)
     except ReleaseError:
-        print("\nSome branches may already have changed. Recovery information:", file=sys.stderr)
+        print("\nSome local branches or tags may already have changed. Recovery information:", file=sys.stderr)
         for repo, branch, old, new in applied:
             print(f"  {repo} [{branch}]: previous {old}, new {new}", file=sys.stderr)
         raise
-    print("\nDone. Changes are local only; review and publish them manually.")
-    if action in ("update", "delete"):
-        print("Publishing rewritten branches may require a coordinated force-with-lease.")
+    pushed = []
+    try:
+        for repo, remote in target_remotes:
+            print(f"Pushing {repo.name} branches{' and tags' if repo == manifest and action != 'delete' else ''} atomically to {remote}...", flush=True)
+            push_release(repo, remote, manifest, updates, version, action, remote_state)
+            pushed.append(repo.name)
+        for repo, remote in target_remotes:
+            expected = {}
+            for branch, _, new_layer, _, new_manifest in updates:
+                expected[f"refs/heads/{branch}"] = new_manifest if repo == manifest else new_layer
+                if repo == manifest:
+                    expected[f"refs/tags/{release_tag(branch, version)}"] = (
+                        None if action == "delete" else new_manifest
+                    )
+            actual = dict(line.split()[::-1] for line in
+                          git(repo, "ls-remote", "--refs", remote, *expected).splitlines())
+            for ref, target in expected.items():
+                if actual.get(ref) != target:
+                    raise ReleaseError(f"{repo}: remote {ref} differs from the published result")
+    except ReleaseError:
+        print(f"Warning: local branches/tags were changed; successful remote pushes: {', '.join(pushed) or 'none'}. "
+              "Check both repositories and all tags before recovery.", file=sys.stderr)
+        raise
+    print("\nDone. Release branches" +
+          (" and tags have" if action != "delete" else " have") + " been published.")
 
 
 if __name__ == "__main__":

@@ -39,6 +39,12 @@ class ReleaseTest(unittest.TestCase):
             repo = self.root / name
             init_repo(repo)
             (repo / "source").write_text("one\n")
+            if name == "vc_mipi_nxp":
+                (repo / "bsp.md").write_text("\n".join(
+                    f"$ repo init -u https://example/manifest-vc-bsp.git -b refs/tags/{branch}-1.2.3 -m default.xml"
+                    for branch in BRANCHES
+                ) + "\n")
+                git(repo, "add", "bsp.md")
             git(repo, "add", "source")
             git(repo, "commit", "-qm", "first source")
             first = git(repo, "rev-parse", "HEAD")
@@ -48,6 +54,7 @@ class ReleaseTest(unittest.TestCase):
             git(repo, "update-ref", "refs/remotes/origin/main", last)
             self.sources[name] = repo
             self.hashes[name] = (first, last)
+            self.publish_fixture(repo)
 
         self.layer = self.root / "layer"
         self.manifest = self.root / "manifest"
@@ -80,7 +87,7 @@ class ReleaseTest(unittest.TestCase):
             "manifest": "manifest",
             "branches": [
                 {"name": name, "recipe": "recipe.bbappend", "manifest": "default.xml",
-                 "project_path": "layers/meta-vc-mipi"} for name in BRANCHES
+                 "project_path": "layers/meta-vc-mipi", "documentation": "bsp.md"} for name in BRANCHES
             ],
         }))
 
@@ -96,6 +103,7 @@ class ReleaseTest(unittest.TestCase):
         return result
 
     def test_create_update_delete_and_per_branch_selection(self):
+        remotes = {repo: self.publish_fixture(repo) for repo in (self.layer, self.manifest)}
         old = {repo: {branch: git(repo, "rev-parse", branch) for branch in BRANCHES}
                for repo in (self.layer, self.manifest)}
         first_nxp = self.hashes["vc_mipi_nxp"][0]
@@ -111,9 +119,18 @@ class ReleaseTest(unittest.TestCase):
             self.assertIn('path="layers/meta-vc-mipi-test" revision="test"', xml)
             self.assertEqual(git(self.layer, "show", "-s", "--format=%s", branch),
                              "DEV-123 Update commit hashes for v1.2.3")
+            self.assertEqual(git(remotes[self.manifest], "rev-parse", f"refs/tags/{branch}-1.2.3"),
+                             git(self.manifest, "rev-parse", branch))
+            self.assertEqual(git(self.manifest, "rev-parse", f"refs/tags/{branch}-1.2.3"),
+                             git(self.manifest, "rev-parse", branch))
+            self.assertEqual(git(remotes[self.layer], "rev-parse", branch), layer_head)
         self.assertTrue((self.layer / "recipe.bbappend").read_text().startswith("\n"))
         self.assertTrue((self.layer / "recipe.bbappend").read_text().endswith("\n\n"))
 
+        for action in (["update", "DEV-456", "v1.2.3"], ["delete", "v1.2.3"]):
+            result = self.run_release(action, success=False)
+            self.assertIn("already published", result.stderr)
+        self.unpublish_release(remotes, old)
         self.run_release(["update", "DEV-456", "v1.2.3"], "\n\n\n\nyes\n")
         for branch in BRANCHES:
             self.assertEqual(git(self.layer, "show", "-s", "--format=%s", branch),
@@ -122,13 +139,28 @@ class ReleaseTest(unittest.TestCase):
                              "DEV-456 Update commit hashes for v1.2.3")
             self.assertIn(git(self.layer, "rev-parse", branch),
                           git(self.manifest, "show", f"{branch}:default.xml"))
+            self.assertEqual(git(remotes[self.manifest], "rev-parse", f"refs/tags/{branch}-1.2.3"),
+                             git(self.manifest, "rev-parse", branch))
+            self.assertEqual(git(self.manifest, "rev-parse", f"refs/tags/{branch}-1.2.3"),
+                             git(self.manifest, "rev-parse", branch))
+        self.unpublish_release(remotes, old)
         self.run_release(["delete", "v1.2.3"], "yes\n")
         for repo in old:
             for branch in BRANCHES:
                 self.assertEqual(git(repo, "rev-parse", branch), old[repo][branch])
             self.assertEqual(git(repo, "status", "--porcelain"), "")
+        self.assertEqual(git(self.manifest, "tag", "--list", "*-1.2.3"), "")
+
+    def unpublish_release(self, remotes, old):
+        for repo, remote in remotes.items():
+            for branch in BRANCHES:
+                git(remote, "update-ref", f"refs/heads/{branch}", old[repo][branch])
+                if repo == self.manifest:
+                    git(remote, "update-ref", "-d", f"refs/tags/{branch}-1.2.3")
 
     def test_invalid_release_is_rejected_before_any_branch_changes(self):
+        for repo in (self.layer, self.manifest):
+            self.publish_fixture(repo)
         self.run_release(["create", "DEV-123", "v1.2.3"], "\n\n\n\nyes\n")
         git(self.manifest, "switch", "-q", "second")
         (self.manifest / "other").write_text("later\n")
@@ -142,7 +174,11 @@ class ReleaseTest(unittest.TestCase):
             self.assertEqual([git(repo, "rev-parse", branch) for branch in BRANCHES], before[repo])
 
     def test_update_preserves_other_release_changes(self):
+        remotes = {repo: self.publish_fixture(repo) for repo in (self.layer, self.manifest)}
+        old = {repo: {branch: git(repo, "rev-parse", branch) for branch in BRANCHES}
+               for repo in remotes}
         self.run_release(["create", "DEV-123", "v1.2.3"], "\n\n\n\nyes\n")
+        self.unpublish_release(remotes, old)
         for repo in (self.layer, self.manifest):
             git(repo, "switch", "-q", "first")
             (repo / "extra").write_text("keep this\n")
@@ -156,11 +192,14 @@ class ReleaseTest(unittest.TestCase):
         (self.manifest / "default.xml").write_text(xml)
         git(self.manifest, "add", "default.xml")
         git(self.manifest, "commit", "--amend", "--no-edit", "-q")
+        git(self.manifest, "tag", "-f", "first-1.2.3", "first")
         self.run_release(["update", "DEV-456", "v1.2.3"], "\n\n\n\nyes\n")
         for repo in (self.layer, self.manifest):
             self.assertEqual(git(repo, "show", "first:extra"), "keep this")
 
     def test_recipe_branch_mismatch_aborts_before_changes(self):
+        for repo in (self.layer, self.manifest):
+            self.publish_fixture(repo)
         git(self.layer, "switch", "-q", "second")
         recipe = self.layer / "recipe.bbappend"
         recipe.write_text(recipe.read_text().replace("branch=main;name=vc_mipi_core", "branch=other;name=vc_mipi_core"))
@@ -169,6 +208,61 @@ class ReleaseTest(unittest.TestCase):
         result = self.run_release(["create", "DEV-123", "v1.2.3"], success=False)
         self.assertIn("Recipe branch for vc_mipi_core", result.stderr)
         self.assertEqual(git(self.layer, "rev-parse", "first"), before)
+
+    def test_selected_commit_must_contain_matching_documentation(self):
+        remotes = {repo: self.publish_fixture(repo) for repo in (self.layer, self.manifest)}
+        nxp = self.sources["vc_mipi_nxp"]
+        doc = nxp / "bsp.md"
+        doc.write_text(doc.read_text().replace("first-1.2.3", "first-1.2.2"))
+        git(nxp, "commit", "-qam", "old documentation")
+        stale = git(nxp, "rev-parse", "HEAD")
+        doc.write_text(doc.read_text().replace("first-1.2.2", "first-1.2.3"))
+        git(nxp, "commit", "-qam", "update documentation")
+        git(nxp, "push", "-q", "origin", "main")
+        before = {repo: git(repo, "rev-parse", "first") for repo in remotes}
+        result = self.run_release(["create", "DEV-123", "v1.2.3"], f"{stale}\n\n", success=False)
+        self.assertIn("must contain exactly one repo init", result.stderr)
+        for repo, remote in remotes.items():
+            self.assertEqual(git(repo, "rev-parse", "first"), before[repo])
+            self.assertEqual(git(remote, "rev-parse", "first"), before[repo])
+        self.assertEqual(git(self.manifest, "tag", "--list"), "")
+
+    def test_remote_tag_collision_aborts_without_local_changes(self):
+        remotes = {repo: self.publish_fixture(repo) for repo in (self.layer, self.manifest)}
+        old = git(self.manifest, "rev-parse", "first")
+        git(remotes[self.manifest], "update-ref", "refs/tags/first-1.2.3", old)
+        result = self.run_release(["create", "DEV-123", "v1.2.3"], success=False)
+        self.assertIn("remote tag refs/tags/first-1.2.3 already exists", result.stderr)
+        self.assertEqual(git(self.manifest, "rev-parse", "first"), old)
+        self.assertEqual(git(self.manifest, "tag", "--list"), "")
+
+    def test_push_preflight_failure_leaves_branches_and_tags_unchanged(self):
+        remotes = {repo: self.publish_fixture(repo) for repo in (self.layer, self.manifest)}
+        old = {repo: git(repo, "rev-parse", "first") for repo in remotes}
+        hook = self.manifest / ".git/hooks/pre-push"
+        hook.write_text("#!/bin/sh\nexit 1\n")
+        hook.chmod(0o755)
+        result = self.run_release(["create", "DEV-123", "v1.2.3"],
+                                  "\n\n\n\nyes\n", success=False)
+        self.assertIn("Git failed", result.stderr)
+        for repo, remote in remotes.items():
+            self.assertEqual(git(repo, "rev-parse", "first"), old[repo])
+            self.assertEqual(git(remote, "rev-parse", "first"), old[repo])
+        self.assertEqual(git(self.manifest, "tag", "--list"), "")
+
+    def test_failed_manifest_push_reports_partial_publication(self):
+        remotes = {repo: self.publish_fixture(repo) for repo in (self.layer, self.manifest)}
+        old_manifest = git(self.manifest, "rev-parse", "first")
+        hook = remotes[self.manifest] / "hooks/pre-receive"
+        hook.write_text("#!/bin/sh\nexit 1\n")
+        hook.chmod(0o755)
+        result = self.run_release(["create", "DEV-123", "v1.2.3"],
+                                  "\n\n\n\nyes\n", success=False)
+        self.assertIn("successful remote pushes: layer", result.stderr)
+        self.assertEqual(git(remotes[self.layer], "rev-parse", "first"),
+                         git(self.layer, "rev-parse", "first"))
+        self.assertEqual(git(remotes[self.manifest], "rev-parse", "first"), old_manifest)
+        self.assertEqual(git(remotes[self.manifest], "tag", "--list"), "")
 
     def publish_fixture(self, repo):
         remote = self.root / (repo.name + "-remote.git")
@@ -182,6 +276,33 @@ class ReleaseTest(unittest.TestCase):
         git(worktree, "config", "user.name", "Release Test")
         git(worktree, "config", "user.email", "release-test@example.invalid")
         return worktree
+
+    def test_create_rejects_stale_remote_divergence_and_behind_branches(self):
+        self.publish_fixture(self.layer)
+        remote = self.publish_fixture(self.manifest)
+        git(self.manifest, "fetch", "-q", "origin")
+        git(self.manifest, "commit", "--allow-empty", "-qm", "local change")
+        before = {repo: [git(repo, "rev-parse", branch) for branch in BRANCHES]
+                  for repo in (self.layer, self.manifest)}
+        other = self.clone_remote(remote, "create-remote-worktree")
+        git(other, "switch", "-q", "first")
+        git(other, "commit", "--allow-empty", "-qm", "remote change")
+        git(other, "push", "-q", "origin", "first")
+        git(other, "switch", "-q", "second")
+        git(other, "commit", "--allow-empty", "-qm", "remote only change")
+        git(other, "push", "-q", "origin", "second")
+
+        result = self.run_release(["create", "DEV-123", "v1.2.3"], success=False)
+        self.assertIn("[first] is diverged", result.stderr)
+        self.assertNotIn("Select vc_mipi", result.stdout)
+        for repo in before:
+            self.assertEqual([git(repo, "rev-parse", branch) for branch in BRANCHES], before[repo])
+
+        git(self.manifest, "push", "--force-with-lease=refs/heads/first:" +
+            git(other, "rev-parse", "first"), "origin", "first")
+        result = self.run_release(["create", "DEV-123", "v1.2.3"], success=False)
+        self.assertIn("[second] is behind", result.stderr)
+        self.assertNotIn("Select vc_mipi", result.stdout)
 
     def report_row(self, result, branch, project):
         section = result.stdout.split(f"Branch: {branch}", 1)[1]
@@ -222,10 +343,14 @@ class ReleaseTest(unittest.TestCase):
                                 "source_url": str(aux), "source_branch": "main"}
         self.config.write_text(json.dumps(config))
 
-        for repo in (*self.sources.values(), self.layer, self.manifest):
+        for repo in (self.layer, self.manifest):
             self.publish_fixture(repo)
+        old = {repo: {branch: git(repo, "rev-parse", branch) for branch in BRANCHES}
+               for repo in (self.layer, self.manifest)}
         self.run_release(["create", "DEV-123", "v1.2.3"], "\n\n\n\nyes\n")
-        git(self.layer, "push", "-q", "origin", "first", "second")
+        manifest_remote = self.root / "manifest-remote.git"
+        for branch in BRANCHES:
+            git(manifest_remote, "update-ref", f"refs/heads/{branch}", old[self.manifest][branch])
         before = git(self.manifest, "rev-parse", "first")
         (self.manifest / "untracked").touch()
         result = self.run_release(["show"])
@@ -269,7 +394,7 @@ class ReleaseTest(unittest.TestCase):
         historical = git(self.layer, "rev-parse", "first")
         git(self.layer, "commit", "--allow-empty", "-qm", "DEV-123 Update commit hashes for v0.6.0")
         latest = git(self.layer, "rev-parse", "first")
-        for repo in (*self.sources.values(), self.layer, self.manifest):
+        for repo in (self.layer, self.manifest):
             self.publish_fixture(repo)
         result = self.run_release(["show", "v0.5.0"])
         self.assertRegex(self.report_row(result, "first", "meta-vc-mipi"),
@@ -292,7 +417,7 @@ class ReleaseTest(unittest.TestCase):
         self.assertIn("No release commits found for v9.9.9", result.stderr)
 
     def test_show_filters_branches_by_regex(self):
-        for repo in (*self.sources.values(), self.layer, self.manifest):
+        for repo in (self.layer, self.manifest):
             self.publish_fixture(repo)
         result = self.run_release(["show", "sec.*"])
         self.assertIn("Branch: second", result.stdout)
