@@ -1,0 +1,60 @@
+{
+  "sources": {
+    "vc_mipi_nxp": {
+      "path": "..",
+      "branch": "develop",
+      "remote": "origin"
+    },
+    "vc_mipi_core": {
+      "path": "../../../vc/vc_mipi_core",
+      "branch": "nxp/develop",
+      "remote": "origin"
+    }
+  },
+  "layer": "../../meta-vc-mipi",
+  "manifest": "../../manifest-vc-bsp",
+  "test_layer": {
+    "branch": "meta-vc-mipi-test",
+    "recipe": "recipes-bsp/v4l2-test/v4l2-test.bb",
+    "source_url": "https://github.com/pmliquify/v4l2-test.git",
+    "source_branch": "develop"
+  },
+  "branches": [
+    {
+      "name": "adlink-scarthgap",
+      "recipe": "recipes-kernel/kernel-modules/kernel-module-isp-vvcam_4.2.2.24.2.bbappend",
+      "manifest": "adlink-lec-imx8mX-yocto-scarthgap_1v0.xml",
+      "project_path": "sources/meta-vc-mipi"
+    },
+    {
+      "name": "toradex-kirkstone",
+      "recipe": "recipes-kernel/kernel-modules/kernel-module-isp-vvcam_4.2.2.19.0.bbappend",
+      "manifest": "tdxref/default.xml",
+      "project_path": "layers/meta-vc-mipi"
+    },
+    {
+      "name": "toradex-scarthgap",
+      "recipe": "recipes-kernel/kernel-modules/kernel-module-isp-vvcam_4.2.2.24.2.bbappend",
+      "manifest": "tdxref/default.xml",
+      "project_path": "layers/meta-vc-mipi"
+    },
+    {
+      "name": "variscite-kirkstone",
+      "recipe": "recipes-kernel/kernel-modules/kernel-module-isp-vvcam_4.2.2.19.0.bbappend",
+      "manifest": "kirkstone-5.15.71-2.2.0.xml",
+      "project_path": "sources/meta-vc-mipi"
+    },
+    {
+      "name": "variscite-scarthgap",
+      "recipe": "recipes-kernel/kernel-modules/kernel-module-isp-vvcam_4.2.2.24.4.bbappend",
+      "manifest": "imx-6.6.52-2.2.0.xml",
+      "project_path": "sources/meta-vc-mipi"
+    },
+    {
+      "name": "variscite-walnascar",
+      "recipe": "recipes-kernel/linux/linux-variscite_6.12.bbappend",
+      "manifest": "imx-6.12.49-2.2.0.xml",
+      "project_path": "sources/meta-vc-mipi"
+    }
+  ]
+}

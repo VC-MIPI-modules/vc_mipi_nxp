@@ -41,3 +41,8 @@
   ## Test
 
   For a first test follow the instructions in [Using the test.sh Script](doc/using_test.sh_script.md)
+
+  ## Release maintenance
+
+  Release automation and its documentation are maintained separately from
+  target-side scripts. See the [release tools documentation](tools/README.md).
