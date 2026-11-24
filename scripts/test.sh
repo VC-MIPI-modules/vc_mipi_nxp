@@ -1,5 +1,7 @@
 #!/bin/bash
 
+shopt -s extdebug
+
 usage() {
     echo "Usage: $0 [options]                                                     "
     echo "                                                                        "
@@ -114,8 +116,20 @@ v4l2_test() {
 }
 
 check_arguments_count() {
-    if [[ ${1} != ${2} ]]; then
-        echo "Please give ${2} argument(s) ${3}. (Use --help for more details)"
+    local arg_spec="${1:-}"
+    local required_spec
+    local required_count total_count actual_count
+
+    # Required arguments are placeholders outside optional [] groups.
+    required_spec=$(sed -E 's/\[[^][]*\]//g' <<< "${arg_spec}")
+
+    required_count=$(grep -oE '<[^>]*>' <<< "${required_spec}" | wc -l)
+    total_count=$(grep -oE '<[^>]*>' <<< "${arg_spec}" | wc -l)
+
+    actual_count="${BASH_ARGC[1]:-0}"
+
+    if [[ ${actual_count} -lt ${required_count} || ${actual_count} -gt ${total_count} ]]; then
+        echo "Please give ${arg_spec}. (Use --help for more details)"
         exit 1
     fi
 }
@@ -151,31 +165,31 @@ get_entity_size() {
 # Main functions
 
 set_debug_cam() {
-    check_arguments_count $# 1 "<debug_level>"
+    check_arguments_count "<debug_level>"
     dmesg -n 8
     echo ${1} > /sys/module/vc_mipi_vvcam/parameters/debug
 }
 
 set_debug_csi() {
-    check_arguments_count $# 1 "<debug_level>"
+    check_arguments_count "<debug_level>"
     dmesg -n 8
     echo ${1} > /sys/module/imx8_mipi_csi2_sam/parameters/debug
 }
 
 set_debug_isi() {
-    check_arguments_count $# 1 "<debug_level>"
+    check_arguments_count "<debug_level>"
     # echo 'file imx8-isi-cap.c +p' > /sys/kernel/debug/dynamic_debug/control
     # echo ${1} > /sys/module/imx8_isi_capture/parameters/debug
     echo ${1} > /sys/module/imx8_isi_hw/parameters/debug
 }
 
 set_debug_isp() {
-    check_arguments_count $# 1 "<debug_level>"
+    check_arguments_count "<debug_level>"
     export ISP_LOG_LEVEL=${1} 
 }
 
 set_debug_gst() {
-    check_arguments_count $# 1 "<debug_level>"
+    check_arguments_count "<debug_level>"
     # https://gstreamer.freedesktop.org/documentation/tutorials/basic/debugging-tools.html
     export GST_DEBUG=${1} 
 }
@@ -198,7 +212,7 @@ get_first_media_sink() {
 }
 
 set_camera() {
-    check_arguments_count $# 1 "<camera>"
+    check_arguments_count "<camera>"
     camera=${1}
     device_entity="viv_v4l2${camera}"
 
@@ -231,37 +245,37 @@ set_camera() {
 }
 
 set_device() {
-    check_arguments_count $# 1 "/dev/video<x>"
+    check_arguments_count "<video_device_index>"
     device=/dev/video${1}
 }
 
 set_csidev() {
-    check_arguments_count $# 1 "/dev/v4l-subdev<x>"
+    check_arguments_count "<csi_subdev_index>"
     csidev=/dev/v4l-subdev${1}
 }
 
 set_camdev() {
-    check_arguments_count $# 1 "/dev/v4l-subdev<x>"
+    check_arguments_count "<cam_subdev_index>"
     camdev=/dev/v4l-subdev${1}
 }
 
 set_host() {
-    check_arguments_count $# 1 "<host_name> or <host_address>"
+    check_arguments_count "<host_name|host_address>"
     host=${1}
 }
 
 set_port() {
-    check_arguments_count $# 1 "<host_port>"
+    check_arguments_count "<host_port>"
     port=${1}
 }
 
 set_bitshift() {
-    check_arguments_count $# 1 "<num_bits>"
+    check_arguments_count "<num_bits>"
     bitshift=${1}
 }
 
 activate() {
-    check_arguments_count $# 2 "isi isp | isp isi"
+    check_arguments_count "<from> <to>"
     local fdtfile=
     if cat /sys/firmware/devicetree/base/compatible | grep -q "adlink"; then
         fdtfile=lec-imx8mp-vc-mipi-${2}-csi0-csi1.dtb
@@ -282,86 +296,86 @@ activate() {
 }
 
 set_format() {
-    check_arguments_count $# 1 "<f>"
+    check_arguments_count "<f>"
     check_devices
     v4l2-ctl -d ${device} --set-fmt-video pixelformat="${1}"
 }
 
 set_lanes() {
-    check_arguments_count $# 1 "<num_lanes>"
+    check_arguments_count "<num_lanes>"
     check_devices
     v4l2-ctl -d ${csidev} -c csi_lanes=${1}
     v4l2-ctl -d ${camdev} -c csi_lanes=${1}
 }
 
 set_height_offset() {
-    check_arguments_count $# 1 "<height_offset>"
+    check_arguments_count "<height_offset>"
     check_devices
     v4l2-ctl -d ${camdev} -c height_offset=${1}
 }
 
 set_csi_hs_settle() {
-    check_arguments_count $# 1 "<csi_hs_settle>"
+    check_arguments_count "<csi_hs_settle>"
     check_devices
     v4l2-ctl -d ${csidev} -c csi_hs_settle=${1}
 }
 
 set_csi_clk_settle() {
-    check_arguments_count $# 1 "<csi_clk_settle>"
+    check_arguments_count "<csi_clk_settle>"
     check_devices
     v4l2-ctl -d ${csidev} -c csi_clk_settle=${1}
 }
 
 set_cam_black_level() {
-    check_arguments_count $# 1 "<black_level>"
+    check_arguments_count "<black_level>"
     check_devices
     v4l2-ctl -d ${camdev} -c black_level=${1}
 }
 
 set_cam_exposure() {
-    check_arguments_count $# 1 "<exposure> us"
+    check_arguments_count "<exposure> us"
     check_devices
     v4l2-ctl -d ${camdev} -c exposure=${1}
 }
 
 set_cam_gain() {
-    check_arguments_count $# 1 "<gain> mdB"
+    check_arguments_count "<gain> mdB"
     check_devices
     v4l2-ctl -d ${camdev} -c gain=${1}
 }
 
 set_cam_trigger_mode() {
-    check_arguments_count $# 1 "<trigger_mode>"
+    check_arguments_count "<trigger_mode>"
     check_devices
     v4l2-ctl -d ${camdev} -c trigger_mode=${1}
 }
 
 set_cam_io_mode() {
-    check_arguments_count $# 1 "<io_mode>"
+    check_arguments_count "<io_mode>"
     check_devices
     v4l2-ctl -d ${camdev} -c io_mode=${1}
 }
 
 set_cam_frame_rate() {
-    check_arguments_count $# 1 "<frame_rate>"
+    check_arguments_count "<frame_rate>"
     check_devices
     v4l2-ctl -d ${camdev} -c frame_rate=${1}
 }
 
 set_cam_single_trigger() {
-    check_arguments_count $# 0
+    check_arguments_count ""
     check_devices
     v4l2-ctl -d ${camdev} -c single_trigger=${1}
 }
 
 set_scaling_mode() {
-    check_arguments_count $# 1 "<scaling_mode>"
+    check_arguments_count "<scaling_mode>"
     check_devices
     v4l2-ctl -d ${camdev} -c scaling_mode=${1}
 }
 
 set_cam_binning() {
-    check_arguments_count $# 1 "<binning_mode>"
+    check_arguments_count "<binning_mode>"
     check_devices
     v4l2-ctl -d ${camdev} -c binning_mode=${1} 
 }
@@ -385,7 +399,7 @@ get_height_from_size() {
 }
 
 init_isp() {
-    check_arguments_count $# 0
+    check_arguments_count ""
     local ret=$(
         cd /opt/imx8-isp/bin
         ./vc-mipi-setup.sh --force init
@@ -410,7 +424,7 @@ init_isp() {
 }
 
 setup_isp() {
-    check_arguments_count $# 2 "<w> <h>"
+    check_arguments_count "<w> <h>"
     check_devices
     local ret=$(
         cd /opt/imx8-isp/bin
@@ -425,19 +439,19 @@ setup_isp() {
 }
 
 set_selection() {
-    check_arguments_count $# 4 "<l> <t> <w> <h>"
+    check_arguments_count "<l> <t> <w> <h>"
     check_devices
     v4l2-ctl -d ${device} --set-selection left=${1},top=${2},width=${3},height=${4}
 }
 
 set_size() {
-    check_arguments_count $# 2 "<w> <h>"
+    check_arguments_count "<w> <h>"
     check_devices
     v4l2-ctl -d ${device} --set-fmt-video width=${1},height=${2}
 }
 
 set_cam_crop_selection() {
-    check_arguments_count $# 4 "<l> <t> <w> <h>"
+    check_arguments_count "<l> <t> <w> <h>"
     check_devices
     # Note: --set-subdev-selection is only for testing.
     # v4l2-ctl -d ${camdev} --set-subdev-selection target=crop,left=${1},top=${2},width=${3},height=${4}
@@ -446,7 +460,7 @@ set_cam_crop_selection() {
 }
 
 set_cam_selection() {
-    check_arguments_count $# 4 "<l> <t> <w> <h>"
+    check_arguments_count "<l> <t> <w> <h>"
     check_devices
     # Note: --set-subdev-selection is only for testing.
     # v4l2-ctl -d ${camdev} --set-subdev-selection target=compose,left=${1},top=${2},width=${3},height=${4}
@@ -455,7 +469,7 @@ set_cam_selection() {
 }
 
 set_cam_size() {
-    check_arguments_count $# 2 "<w> <h>"
+    check_arguments_count "<w> <h>"
     check_devices
     # Note: --set-subdev-fmt is only for testing.
     # v4l2-ctl -d ${camdev} --set-subdev-fmt width=${1},height=${2}
@@ -465,20 +479,20 @@ set_cam_size() {
 }
 
 set_scale() {
-    check_arguments_count $# 1 "<scale>"
+    check_arguments_count "<scale>"
     check_devices
     v4l2-ctl -d ${camdev} -c scale=${1}
 }
 
 set_vt_syck_div() {
-    check_arguments_count $# 1 "<divider>"
+    check_arguments_count "<divider>"
     check_devices
     v4l2-ctl -d ${camdev} -c vt_syck_div=${1}
 }
 
 # Note: --set-subdev-fmt is only for testing.
 # set_cam_subdev_fmt() {
-#     check_arguments_count $# 1
+#     check_arguments_count "<f>"
 #
 #     local code=
 #     case ${1} in
@@ -499,7 +513,7 @@ set_vt_syck_div() {
 # }
 
 set_cam_format() {
-    check_arguments_count $# 1 "<f>"
+    check_arguments_count "<f>"
     check_devices
 
     local fcc=
@@ -523,13 +537,13 @@ set_cam_format() {
 }
 
 restart_service() {
-    check_arguments_count $# 0
+    check_arguments_count ""
     systemctl restart imx8-isp
     sleep ${wait_for_service}
 }
 
 run() {
-    check_arguments_count $# 4 "<w> <h> <f> <n>"
+    check_arguments_count "<w> <h> <f> <n>"
     check_devices
 
     local width=
@@ -633,13 +647,13 @@ run_gst()
 }
 
 test_fps() {
-    check_arguments_count $# 0
+    check_arguments_count ""
     check_devices
     v4l2-ctl -d ${device} --stream-mmap
 }
 
 test_hs_settle() {
-    check_arguments_count $# 5 "<min> <max> <w> <h> <n>"
+    check_arguments_count "<min> <max> <w> <h> <n>"
     check_devices
     v4l2-ctl -d ${device} --set-fmt-video width=${3},height=${4}
     for ((hs_settle = ${1} ; hs_settle <= ${2} ; hs_settle++)); do
@@ -652,7 +666,7 @@ test_hs_settle() {
 }
 
 test_hmax() {
-    check_arguments_count $# 5 "<min> <max> <w> <h> <n>"
+    check_arguments_count "<min> <max> <w> <h> <n>"
     check_devices
     v4l2-ctl -d ${device} --set-fmt-video width=${3},height=${4}
     for ((hmax = ${1} ; hmax <= ${2} ; hmax++)); do
@@ -665,7 +679,7 @@ test_hmax() {
 }
 
 test_cam_width() {
-    check_arguments_count $# 5 "<min> <max> <step> <h> <n>"
+    check_arguments_count "<min> <max> <step> <h> <n>"
     check_devices
     v4l2-ctl -d ${device} --set-fmt-video width=${2},height=${4}
     for ((width = ${1} ; width <= ${2} ; width+=${3})); do
@@ -678,7 +692,7 @@ test_cam_width() {
 }
 
 test_isi_width() {
-    check_arguments_count $# 5 "<min> <max> <step> <h> <n>"
+    check_arguments_count "<min> <max> <step> <h> <n>"
     check_devices
     for ((width = ${1} ; width <= ${2} ; width+=${3})); do
         echo 
@@ -691,7 +705,7 @@ test_isi_width() {
 }
 
 test_isp_width() {
-    check_arguments_count $# 5 "<min> <max> <step> <h> <n>"
+    check_arguments_count "<min> <max> <step> <h> <n>"
     check_devices
     for ((width = ${1} ; width <= ${2} ; width+=${3})); do
         echo 
@@ -705,7 +719,7 @@ test_isp_width() {
 }
 
 save_raw() {
-    check_arguments_count $# 3 "<w> <h> <f>"
+    check_arguments_count "<w> <h> <f>"
     check_devices
     filename=VC_$(date '+%Y%m%d_%H%M%S')_${1}x${2}.raw
     v4l2-ctl -d ${device} --set-fmt-video width=${1},height=${2},pixelformat="${3}"
@@ -713,7 +727,7 @@ save_raw() {
 }
 
 save_jpg() {
-    check_arguments_count $# 4 "<w> <h> <r> <n>"
+    check_arguments_count "<w> <h> <f> [file]"
     check_devices
     filename=VC_$(date '+%Y%m%d_%H%M%S')_${1}x${2}.jpg
     v4l2-ctl -d ${device} --set-fmt-video width=${1},height=${2},pixelformat=YUYV
