@@ -103,6 +103,8 @@ port=9000
 bitshift=0
 wait_for_service=4
 use_isp=true
+width=
+height=
 
 #------------------------------------------------------------------------------
 # Helper functions
@@ -159,6 +161,30 @@ get_entity_size() {
     local fcc=$(media-ctl -d ${media0} --get-v4l2 "\"${1}\":0" | grep -oE "fmt:.*/[0-9]*x[0-9]*" | \
         grep -oP "(?<=/).*")
     echo ${fcc}
+}
+
+setup_width_and_height() {
+    read -r width height < <(
+        media-ctl -p | awk -v ent="${cam_entity}" '
+            $0 ~ "^- entity [0-9]+: " ent " " { in_ent=1; next }
+            in_ent && /^- entity / { exit }
+            in_ent && /crop\.bounds:/ {
+            if (match($0, /crop\.bounds:\([0-9]+,[0-9]+\)\/([0-9]+)x([0-9]+)/, m)) {
+                print m[1], m[2]
+                exit
+            }
+            }
+        '
+    )
+
+    if [[ ${1} != "x" ]]; then
+        width=${1}
+    elif [[ ${use_isp} == false && ${camera} == 1 ]]; then
+        width=2048
+    fi
+    if [[ ${2} != "x" ]]; then
+        height=${2}
+    fi
 }
 
 #------------------------------------------------------------------------------
@@ -426,16 +452,17 @@ init_isp() {
 setup_isp() {
     check_arguments_count "<w> <h>"
     check_devices
+    setup_width_and_height ${1} ${2}
     local ret=$(
         cd /opt/imx8-isp/bin
-        ./vc-mipi-setup.sh --force setup-c${camera} ${1} ${2}
+        ./vc-mipi-setup.sh --force setup-c${camera} ${width} ${height}
         echo $?
     )
     if [[ ${ret} == 1 ]]; then
         exit 1
     fi
     sleep ${wait_for_service}
-    set_cam_size ${1} ${2}
+    set_cam_size ${width} ${height}
 }
 
 set_selection() {
@@ -545,30 +572,7 @@ restart_service() {
 run() {
     check_arguments_count "<w> <h> <f> <n>"
     check_devices
-
-    local width=
-    local height=
-    read -r width height < <(
-        media-ctl -p | awk -v ent="${cam_entity}" '
-            $0 ~ "^- entity [0-9]+: " ent " " { in_ent=1; next }
-            in_ent && /^- entity / { exit }
-            in_ent && /crop\.bounds:/ {
-            if (match($0, /crop\.bounds:\([0-9]+,[0-9]+\)\/([0-9]+)x([0-9]+)/, m)) {
-                print m[1], m[2]
-                exit
-            }
-            }
-        '
-    )
-
-    if [[ ${1} != "x" ]]; then
-        width=${1}
-    elif [[ ${use_isp} == false && ${camera} == 1 ]]; then
-        width=2048
-    fi
-    if [[ ${2} != "x" ]]; then
-        height=${2}
-    fi
+    setup_width_and_height ${1} ${2}
 
     case ${3} in
     'GREY'|'RGGB'|'GBRG') set_bitshift 0 ;;
@@ -655,7 +659,8 @@ test_fps() {
 test_hs_settle() {
     check_arguments_count "<min> <max> <w> <h> <n>"
     check_devices
-    v4l2-ctl -d ${device} --set-fmt-video width=${3},height=${4}
+    setup_width_and_height ${3} ${4}
+    v4l2-ctl -d ${device} --set-fmt-video width=${width},height=${height}
     for ((hs_settle = ${1} ; hs_settle <= ${2} ; hs_settle++)); do
         echo 
         echo "--- TEST csis-hs-settle ${hs_settle} ------------------------"
@@ -668,7 +673,8 @@ test_hs_settle() {
 test_hmax() {
     check_arguments_count "<min> <max> <w> <h> <n>"
     check_devices
-    v4l2-ctl -d ${device} --set-fmt-video width=${3},height=${4}
+    setup_width_and_height ${3} ${4}   
+    v4l2-ctl -d ${device} --set-fmt-video width=${width},height=${height}
     for ((hmax = ${1} ; hmax <= ${2} ; hmax++)); do
         echo 
         echo "--- TEST hmax ${hmax} --------------------------------------"
@@ -721,8 +727,9 @@ test_isp_width() {
 save_raw() {
     check_arguments_count "<w> <h> <f>"
     check_devices
-    filename=VC_$(date '+%Y%m%d_%H%M%S')_${1}x${2}.raw
-    v4l2-ctl -d ${device} --set-fmt-video width=${1},height=${2},pixelformat="${3}"
+    setup_width_and_height ${1} ${2}
+    filename=VC_$(date '+%Y%m%d_%H%M%S')_${width}x${height}.raw
+    v4l2-ctl -d ${device} --set-fmt-video width=${width},height=${height},pixelformat="${3}"
     v4l2-ctl -d ${device} --stream-mmap --stream-count=1 --stream-to=${filename}
 }
 
