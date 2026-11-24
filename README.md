@@ -2,7 +2,7 @@
 
 ![VC MIPI camera](doc/images/mipi_sensor_front_back.png)
 
-## Version 0.6.0 ([History](VERSION.md))
+## Version 0.7.0 ([History](VERSION.md))
 
 * Supported system on modules
   * [Adlink LEC-IMX8MP](https://www.adlinktech.com/Products/Computer_on_Modules/SMARC/LEC-IMX8MP)

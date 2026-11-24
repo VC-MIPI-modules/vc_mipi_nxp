@@ -1,5 +1,20 @@
 # Version History
 
+## v0.7.0
+* New Features
+  * Added a read-only V4L2 control for the sensor type and module revision
+  * Added IMX568 register addresses for live ROI
+  * Added support for IMX900 Rev.03 with a reduced lane speed of 1188 Mbps
+  * Added initial release management tooling
+* Improvements
+  * Changed the CSI lanes, I/O mode and trigger mode V4L2 controls to menus
+  * Improved argument validation and automatic image dimensions in `test.sh`
+  * Added `camflow` support with a `v4l2-test` fallback and updated RTP streaming in `test.sh`
+* Compatibility
+  * Custom V4L2 control IDs have changed; applications using numeric IDs must be updated
+  * The frame descriptor callback is disabled on kernels up to and including 6.0
+    (already included in v0.6.0 for Kirkstone)
+
 ## v0.6.0 (Support Variscite DART-MX95)
 * New Features
   * Added support for system on modules

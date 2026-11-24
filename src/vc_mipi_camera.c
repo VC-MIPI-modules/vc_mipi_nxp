@@ -13,7 +13,7 @@
 #include "vvsensor.h"
 #endif
 
-#define VERSION "0.6.0"
+#define VERSION "0.7.0"
 
 #define V4L2_CID_SENSOR_INFO    (V4L2_CID_LASTP1 +  0)
 #define V4L2_CID_FRAME_RATE     (V4L2_CID_LASTP1 +  1)
