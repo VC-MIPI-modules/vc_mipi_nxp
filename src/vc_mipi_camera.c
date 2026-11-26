@@ -179,11 +179,15 @@ static int vc_sd_s_ctrl(struct v4l2_subdev *sd, struct v4l2_ctrl *ctrl)
                 return vc_core_set_scale(cam, ctrl->val);
 
 #ifdef ENABLE_ADVANCED_CONTROL
-        case V4L2_CID_LIVE_ROI:
-                return vc_core_live_roi(cam, 
-                        ctrl->p_new.p_u32[0], 
-                        ctrl->p_new.p_u32[1],
-                        ctrl->p_new.p_u32[2]);
+        case V4L2_CID_LIVE_ROI: {
+                // Control: scale and digital offset inside the analog crop (as before).
+                // Core: scale and position of the output window on the sensor.
+                struct vc_frame *frame = vc_core_get_frame(cam);
+                return vc_core_live_roi(cam,
+                        ctrl->p_new.p_u32[0],
+                        frame->left + ctrl->p_new.p_u32[1],
+                        frame->top + ctrl->p_new.p_u32[2]);
+        }
 
         case V4L2_CID_VT_SYCK_DIV:
                 return vc_core_set_vt_syck_div(cam, ctrl->val);
