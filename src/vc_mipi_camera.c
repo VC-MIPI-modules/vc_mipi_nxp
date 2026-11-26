@@ -45,6 +45,9 @@ struct vc_device {
         struct mutex mutex;
 
         struct vc_cam cam;
+        // Menu of the LINK_FREQ control with the link frequency of the current module mode
+        // (v4l2_ctrl_new_custom() keeps a pointer to it, updated on each read)
+        s64 link_freq_menu[1];
 };
 
 static inline struct vc_device *to_vc_device(struct v4l2_subdev *sd)
@@ -428,58 +431,21 @@ static int vc_ctrl_s_ctrl(struct v4l2_ctrl *ctrl)
         return ret;
 }
 
-static const s64 ctrl_link_frequency_menu[] = {
-	750000000, 742500000, 675000000, 594000000, 445500000, 400000000,
-        399000000, 222500000
-};
-
-static int vc_find_link_frequency_index(struct device *dev, __s64 link_frequency)
-{
-        int index = 0;
-
-        vc_dbg(dev, "%s(): link_frequency: %lld\n", __func__, link_frequency);
-
-        if (ARRAY_SIZE(ctrl_link_frequency_menu) == 0) {
-                vc_err(dev, "%s(): No link frequency menu available\n", __func__);
-                return 0;
-        }
-        if (link_frequency > ctrl_link_frequency_menu[0]) {
-                vc_err(dev, "%s(): bigger than first index: 0\n", __func__);
-                return 0;
-        } 
-
-        for (index = 0; index < ARRAY_SIZE(ctrl_link_frequency_menu); index++) {
-                vc_dbg(dev, "%s(): ctrl_link_frequency_menu[%d]: %lld\n", __func__, 
-                        index, ctrl_link_frequency_menu[index]);
-                if (link_frequency == ctrl_link_frequency_menu[index]) {
-                        vc_dbg(dev, "%s(): matched index: %d\n", __func__, index);
-                        return index;
-                }
-                if (link_frequency > ctrl_link_frequency_menu[index]) {
-                        vc_dbg(dev, "%s(): matched index - 1: %d\n", __func__, index - 1);
-                        return index - 1;
-                }
-        }
-        vc_dbg(dev, "%s(): final index: %d\n", __func__, index);
-        if (index == ARRAY_SIZE(ctrl_link_frequency_menu)) {
-                vc_err(dev, "%s(): smaller than last index: %d\n", __func__, index - 1);
-                return index - 1;
-        }
-
-        return 0;
-}
-
 static int vc_ctrl_g_volatile_ctrl(struct v4l2_ctrl *ctrl)
 {
         struct vc_device *device = container_of(ctrl->handler, struct vc_device, ctrl_handler);
         struct vc_cam *cam = &device->cam;
-        struct device *dev = vc_core_get_sen_device(cam);
 
         mutex_lock(&device->mutex);
 
         switch (ctrl->id) {
         case V4L2_CID_LINK_FREQ:
-                ctrl->val = vc_find_link_frequency_index(dev, vc_core_get_lane_datarate(cam) / 2);
+                device->link_freq_menu[0] = vc_core_get_link_freq(cam);
+                ctrl->val = 0;
+                break;
+
+        case V4L2_CID_PIXEL_RATE:
+                *ctrl->p_new.p_s64 = vc_core_get_pixel_rate(cam);
                 break;
 
         case V4L2_CID_SENSOR_INFO:
@@ -998,15 +964,28 @@ static const struct v4l2_ctrl_config ctrl_scale = {
         .def = 0,
 };
 
+// Link frequency (menu with one entry, see vc_device.link_freq_menu) and pixel rate of the
+// current module mode, calculated by the core from the lane data rate in the module ROM
 static const struct v4l2_ctrl_config ctrl_link_frequency = {
 	.ops = &vc_ctrl_ops,
 	.id = V4L2_CID_LINK_FREQ,
 	.name = "Link Frequency",
 	.type = V4L2_CTRL_TYPE_INTEGER_MENU,
 	.flags = V4L2_CTRL_FLAG_READ_ONLY | V4L2_CTRL_FLAG_VOLATILE,
-	.max = ARRAY_SIZE(ctrl_link_frequency_menu) - 1,
+	.max = 0,
 	.def = 0,
-	.qmenu_int = ctrl_link_frequency_menu,
+};
+
+static const struct v4l2_ctrl_config ctrl_pixel_rate = {
+	.ops = &vc_ctrl_ops,
+	.id = V4L2_CID_PIXEL_RATE,
+	.name = "Pixel Rate",
+	.type = V4L2_CTRL_TYPE_INTEGER64,
+	.flags = V4L2_CTRL_FLAG_READ_ONLY | V4L2_CTRL_FLAG_VOLATILE,
+	.min = 0,
+	.max = S64_MAX,
+	.step = 1,
+	.def = 0,
 };
 
 #ifdef ENABLE_ADVANCED_CONTROL
@@ -1117,7 +1096,14 @@ static int vc_sd_init(struct vc_device *device)
         ret |= vc_ctrl_init_custom_ctrl(device, &device->ctrl_handler, &ctrl_binning_mode);
         ret |= vc_ctrl_init_custom_ctrl(device, &device->ctrl_handler, &ctrl_scaling_mode);
         ret |= vc_ctrl_init_custom_ctrl(device, &device->ctrl_handler, &ctrl_scale);
-        ret |= vc_ctrl_init_custom_ctrl(device, &device->ctrl_handler, &ctrl_link_frequency);
+        {
+                struct v4l2_ctrl_config cfg = ctrl_link_frequency;
+
+                device->link_freq_menu[0] = vc_core_get_link_freq(&device->cam);
+                cfg.qmenu_int = device->link_freq_menu;
+                ret |= vc_ctrl_init_custom_ctrl(device, &device->ctrl_handler, &cfg);
+        }
+        ret |= vc_ctrl_init_custom_ctrl(device, &device->ctrl_handler, &ctrl_pixel_rate);
         ret |= vc_ctrl_init_custom_ctrl(device, &device->ctrl_handler, &ctrl_sensor_info);
 #ifdef ENABLE_ADVANCED_CONTROL
         ret |= vc_ctrl_init_custom_ctrl(device, &device->ctrl_handler, &ctrl_live_roi);
